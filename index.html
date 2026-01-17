@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Tank Storm: Visual Overdrive</title>
+    <style>
+        * { margin: 0; padding: 0; user-select: none; touch-action: none; overflow: hidden; }
+        html, body { width: 100%; height: 100%; background: #000; position: fixed; }
+        canvas { display: block; background: #05070a; width: 100vw; height: 100vh; }
+        #ui { position: fixed; inset: 0; pointer-events: none; z-index: 10; font-family: 'Segoe UI', Arial, sans-serif; }
+        #menu, #levelUpScreen { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(0,0,0,0.95); color: #2ecc71; pointer-events: auto; z-index: 100; }
+        #levelUpScreen { display: none; }
+        .btn { padding: 15px 60px; background: #2ecc71; color: #000; font-size: 24px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; margin-top: 20px; box-shadow: 0 6px 0 #1b7a43; }
+        .side-ctrl { position: absolute; width: 85px; height: 85px; border-radius: 50%; display: none; align-items: center; justify-content: center; color: #fff; pointer-events: auto; flex-direction: column; font-weight: bold; border: 3px solid; background: rgba(0,0,0,0.7); font-size: 11px; }
+        #swap { right: 20px; top: 20px; border-color: #2ecc71; }
+        #lockBtn { right: 115px; top: 20px; border-color: #95a5a6; }
+        #lockBtn.active { border-color: #00ffcc; color: #00ffcc; box-shadow: 0 0 20px #00ffcc; }
+        #fire { right: 8%; bottom: 12%; width: 140px; height: 140px; border-color: #e74c3c; font-size: 26px; background: radial-gradient(circle, rgba(231,76,60,0.3) 0%, rgba(0,0,0,0.8) 100%); }
+        #zoom-container { position: absolute; left: 25px; top: 50%; transform: translateY(-50%); pointer-events: auto; display: none; flex-direction: column; align-items: center; color: #fff; font-size: 14px; }
+        #zoom-range { writing-mode: bt-lr; -webkit-appearance: slider-vertical; width: 20px; height: 250px; margin: 15px 0; }
+        #stats { position: absolute; left: 20px; top: 20px; color: #2ecc71; font-size: 18px; display: none; }
+        #shieldBox { position: absolute; left: 50%; bottom: 45px; transform: translateX(-50%); width: 300px; height: 14px; background: #111; border: 2px solid #2ecc71; display: none; border-radius: 7px; overflow: hidden; }
+        #shieldBar { width: 100%; height: 100%; background: linear-gradient(90deg, #1b7a43, #2ecc71); box-shadow: 0 0 15px #2ecc71; }
+        #expBox { position: absolute; left: 0; bottom: 0; width: 100%; height: 10px; background: #111; display: none; }
+        #expBar { width: 0%; height: 100%; background: #3498db; }
+        .upgrade-card { width: 85%; max-width: 380px; padding: 20px; background: #1a1a1a; border: 2px solid #3498db; border-radius: 12px; margin: 10px; text-align: center; cursor: pointer; pointer-events: auto; }
+    </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+    <div id="menu">
+        <h1 style="font-size: 56px; letter-spacing: 10px; text-shadow: 0 0 20px #2ecc71;">TANK STORM</h1>
+        <p style="color:#00ffcc; margin-top: 10px;">TACTICAL VISUAL ENHANCEMENT ACTIVE</p>
+        <button class="btn" id="startBtn">啟動系統</button>
+    </div>
+    <div id="levelUpScreen">
+        <h2 style="color: #f1c40f; margin-bottom: 25px; font-size: 32px;">進化選擇</h2>
+        <div id="upgradeOptions"></div>
+    </div>
+    <div id="stats">KILLS: <span id="killCount">0</span> | LVL: <span id="lvlNum">1</span></div>
+    <div id="zoom-container"><span>近</span><input type="range" id="zoom-range" min="0.3" max="1.3" step="0.05" value="0.6"><span>遠</span></div>
+    <div id="shieldBox"><div id="shieldBar"></div></div>
+    <div id="expBox"><div id="expBar"></div></div>
+    <div id="lockBtn" class="side-ctrl">自動鎖敵<br><span id="lockStatus">OFF</span></div>
+    <div id="swap" class="side-ctrl">武器切換<br><span id="weaponName" style="color:#2ecc71;">機槍</span></div>
+    <div id="fire" class="side-ctrl">FIRE</div>
+</div>
+
+<script>
+(function() {
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+    let gameState = "START", frame = 0, score = 0, shake = 0, isLocked = false;
+    const MAP_SIZE = 5000;
+    
+    let lvl = 1, exp = 0, nextExp = 100;
+    let tank = { x: 2500, y: 2500, bodyAng: 0, turretAng: 0, recoil: 0, speed: 10, dmgMul: 1, regen: 0.06 };
+    let joy = { active: false, x: 0, y: 0, cx: 0, cy: 0 };
+    let shield = 100, maxShield = 100, bullets = [], eBullets = [], enemies = [], particles = [];
+
+    const weapons = [
+        { n: "機槍", rate: 60, speed: 45, color: "#f1c40f", kick: 2, type: "NORMAL", bLen: 50 },
+        { n: "重砲", rate: 1400, speed: 20, color: "#ff00ff", kick: 35, type: "AOE", r: 400, bLen: 65 },
+        { n: "群蜂", rate: 800, speed: 15, color: "#00ffcc", kick: 5, type: "SWARM", bLen: 40 },
+        { n: "狙擊", rate: 1100, speed: 80, color: "#3498db", kick: 25, type: "SNIPER", bLen: 85 }
+    ];
+    let curW = 0, lastS = 0, firing = false;
+
+    const UPGRADES = [
+        { title: "超壓藥頭", desc: "傷害提升 40%", effect: () => tank.dmgMul += 0.4 },
+        { title: "奈米裝甲", desc: "護盾上限 +80", effect: () => { maxShield += 80; shield = maxShield; } },
+        { title: "噴射渦輪", desc: "速度提升 30%", effect: () => tank.speed += 3 }
+    ];
+
+    function drawTank(ctx, size, color, bAng, tAng, recoil, weaponType) {
+        ctx.save();
+        // 底盤
+        ctx.save(); ctx.rotate(bAng);
+        ctx.fillStyle = "#222"; ctx.fillRect(-size*0.6, -size*0.75, size*1.2, size*0.35); ctx.fillRect(-size*0.6, size*0.4, size*1.2, size*0.35);
+        ctx.fillStyle = color; ctx.fillRect(-size/2, -size/2, size, size); ctx.restore();
+        // 砲塔與特性砲管
+        ctx.save(); ctx.rotate(tAng);
+        let w = weapons[curW];
+        let bLen = (weaponType === 'PLAYER') ? w.bLen : size;
+        ctx.fillStyle = "#333"; 
+        ctx.fillRect(size/4 - recoil, -size/8, bLen, size/4); // 砲管
+        ctx.fillStyle = color;
+        ctx.fillRect(size/4 + bLen - recoil - 5, -size/8, 10, size/4); // 砲口裝飾
+        ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(0,0,size/2.2,0,7); ctx.fill(); ctx.strokeStyle=color; ctx.lineWidth=3; ctx.stroke();
+        ctx.restore(); ctx.restore();
+    }
+
+    function shoot() {
+        let w = weapons[curW];
+        if (Date.now() - lastS < w.rate) return;
+        if (w.type === "SWARM") {
+            for(let i=0; i<8; i++) bullets.push({x:tank.x, y:tank.y, vx:Math.cos(tank.turretAng+(Math.random()-0.5))*w.speed, vy:Math.sin(tank.turretAng+(Math.random()-0.5))*w.speed, c:w.color, type:"SWARM", life:180});
+        } else {
+            bullets.push({x:tank.x, y:tank.y, vx:Math.cos(tank.turretAng)*w.speed, vy:Math.sin(tank.turretAng)*w.speed, c:w.color, type:w.type, r:w.r});
+        }
+        tank.recoil = 30; shake = w.kick; lastS = Date.now();
+    }
+
+    function update() {
+        if (gameState !== "PLAYING") return;
+        frame++; if (shake > 0) shake *= 0.9; tank.recoil *= 0.7;
+        if (shield < maxShield) shield += tank.regen;
+        if (joy.active) {
+            let dx = joy.cx - joy.x, dy = joy.cy - joy.y;
+            if (dx*dx + dy*dy > 100) {
+                let ma = Math.atan2(dy, dx);
+                tank.bodyAng = ma; if (!isLocked) tank.turretAng = ma;
+                tank.x = Math.max(0, Math.min(MAP_SIZE, tank.x + Math.cos(ma)*tank.speed));
+                tank.y = Math.max(0, Math.min(MAP_SIZE, tank.y + Math.sin(ma)*tank.speed));
+            }
+        }
+        if (isLocked && enemies.length > 0) {
+            let nearest = null, minDist = 2000;
+            enemies.forEach(e => { let d = Math.hypot(e.x - tank.x, e.y - tank.y); if (d < minDist) { minDist = d; nearest = e; } });
+            if (nearest) tank.turretAng = Math.atan2(nearest.y - tank.y, nearest.x - tank.x);
+        }
+        if (firing) shoot();
+
+        if (frame % 30 === 0) enemies.push({ x: Math.random()*MAP_SIZE, y: Math.random()*MAP_SIZE, hp: 25, size: 40, c: "#e74c3c", s: 3.8, lastFire: 0, recoil: 0 });
+
+        enemies.forEach((e, i) => {
+            let ang = Math.atan2(tank.y-e.y, tank.x-e.x); e.x += Math.cos(ang)*e.s; e.y += Math.sin(ang)*e.s; e.recoil *= 0.8;
+            if (Date.now()-e.lastFire > 1800) { eBullets.push({x:e.x, y:e.y, vx:Math.cos(ang)*14, vy:Math.sin(ang)*14}); e.lastFire=Date.now(); e.recoil=20; }
+            if (e.hp <= 0) { enemies.splice(i,1); score++; exp += 45; if(exp>=nextExp){exp=0; nextExp*=1.3; gameState="LEVEL_UP"; showUpgrades();} }
+        });
+
+        bullets.forEach((b, bi) => {
+            if (b.type === "SWARM") {
+                b.life--; if(b.life<=0) { bullets.splice(bi,1); return; }
+                let t = null, md = 800; enemies.forEach(en => { let d = Math.hypot(en.x-b.x, en.y-b.y); if(d<md){md=d; t=en;} });
+                if (t) { let da = Math.atan2(t.y-b.y, t.x-b.x), ca = Math.atan2(b.vy, b.vx); let na = ca + (da-ca)*0.18; let s = Math.hypot(b.vx, b.vy); b.vx = Math.cos(na)*s; b.vy = Math.sin(na)*s; }
+            }
+            b.x += b.vx; b.y += b.vy;
+            enemies.forEach(e => {
+                if (Math.hypot(b.x-e.x, b.y-e.y) < e.size) {
+                    if(b.type==="AOE") { enemies.forEach(en => { if(Math.hypot(b.x-en.x, b.y-en.y)<b.r) en.hp -= 80*tank.dmgMul; }); bullets.splice(bi,1); }
+                    else if (b.type === "SNIPER") { e.hp -= 50*tank.dmgMul; }
+                    else { e.hp -= 15*tank.dmgMul; bullets.splice(bi,1); }
+                }
+            });
+            if(b.x<0||b.x>MAP_SIZE||b.y<0||b.y>MAP_SIZE) bullets.splice(bi,1);
+        });
+        eBullets.forEach((eb, ebi) => { eb.x += eb.vx; eb.y += eb.vy; if(Math.hypot(eb.x-tank.x, eb.y-tank.y)<32) { shield-=15; eBullets.splice(ebi,1); shake=10; } });
+        document.getElementById("killCount").innerText = score; document.getElementById("lvlNum").innerText = lvl;
+        document.getElementById("shieldBar").style.width = (shield/maxShield*100) + "%"; document.getElementById("expBar").style.width = (exp/nextExp*100) + "%";
+    }
+
+    function showUpgrades() {
+        const container = document.getElementById("upgradeOptions"); container.innerHTML = ""; document.getElementById("levelUpScreen").style.display = "flex";
+        UPGRADES.forEach(up => {
+            const card = document.createElement("div"); card.className = "upgrade-card"; card.innerHTML = `<h3>${up.title}</h3><p>${up.desc}</p>`;
+            card.onclick = () => { up.effect(); gameState="PLAYING"; document.getElementById("levelUpScreen").style.display="none"; lvl++; }; container.appendChild(card);
+        });
+    }
+
+    function draw() {
+        let zoom = parseFloat(document.getElementById("zoom-range").value);
+        ctx.fillStyle = "#05070a"; ctx.fillRect(0,0,canvas.width,canvas.height);
+        ctx.save(); ctx.translate(canvas.width/2 + (Math.random()-0.5)*shake, canvas.height/2 + (Math.random()-0.5)*shake); ctx.scale(zoom, zoom); ctx.translate(-tank.x, -tank.y);
+
+        enemies.forEach(e => { ctx.save(); ctx.translate(e.x, e.y); drawTank(ctx, e.size, e.c, Math.atan2(tank.y-e.y, tank.x-e.x), Math.atan2(tank.y-e.y, tank.x-e.x), e.recoil, 'ENEMY'); ctx.restore(); });
+        
+        bullets.forEach(b => { 
+            ctx.fillStyle = b.c; ctx.shadowBlur = 15; ctx.shadowColor = b.c;
+            if (b.type === "SWARM") { ctx.beginPath(); ctx.arc(b.x, b.y, 6, 0, 7); ctx.fill(); }
+            else if (b.type === "AOE") { ctx.beginPath(); ctx.arc(b.x, b.y, 18, 0, 7); ctx.fill(); ctx.stroke(); }
+            else if (b.type === "SNIPER") { ctx.fillRect(b.x-25, b.y-4, 50, 8); }
+            else { ctx.fillRect(b.x-15, b.y-6, 30, 12); }
+            ctx.shadowBlur = 0;
+        });
+
+        eBullets.forEach(eb => { ctx.fillStyle="#ff4757"; ctx.beginPath(); ctx.arc(eb.x, eb.y, 10, 0, 7); ctx.fill(); });
+        ctx.save(); ctx.translate(tank.x, tank.y); drawTank(ctx, 48, "#2ecc71", tank.bodyAng, tank.turretAng, tank.recoil, 'PLAYER'); ctx.restore();
+        ctx.restore(); requestAnimationFrame(draw); update();
+    }
+
+    document.getElementById("startBtn").onclick = () => { if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen(); document.getElementById("menu").style.display="none"; ["swap","fire","stats","shieldBox","expBox","lockBtn","zoom-container"].forEach(id=>document.getElementById(id).style.display="flex"); gameState="PLAYING"; };
+    document.getElementById("lockBtn").onclick = () => { isLocked = !isLocked; document.getElementById("lockBtn").classList.toggle("active", isLocked); document.getElementById("lockStatus").innerText = isLocked ? "ON" : "OFF"; };
+    document.getElementById("swap").onclick = () => { curW = (curW+1)%weapons.length; document.getElementById("weaponName").innerText = weapons[curW].n; };
+    document.getElementById("fire").ontouchstart = (e) => { e.preventDefault(); firing = true; }; document.getElementById("fire").ontouchend = () => firing = false;
+    window.addEventListener("touchstart", e => { if (gameState === "PLAYING" && e.touches[0].clientX < window.innerWidth/2) { joy.active=true; joy.x=e.touches[0].clientX; joy.y=e.touches[0].clientY; joy.cx=joy.x; joy.cy=joy.y; } });
+    window.addEventListener("touchmove", e => { if(joy.active){ joy.cx=e.touches[0].clientX; joy.cy=e.touches[0].clientY; e.preventDefault(); } }, {passive:false});
+    window.addEventListener("touchend", () => joy.active=false);
+    window.onresize = () => { canvas.width=window.innerWidth; canvas.height=window.innerHeight; }; window.onresize(); draw();
+})();
+</script>
+</body>
+</html>
